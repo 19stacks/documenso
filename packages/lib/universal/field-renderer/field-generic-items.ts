@@ -8,6 +8,68 @@ export const konvaTextFontFamily =
   '"Noto Sans", "Noto Sans Japanese", "Noto Sans Chinese", "Noto Sans Korean", sans-serif';
 export const konvaTextFill = 'black';
 
+/** Konva name of the recipient label drawn above a field while editing. */
+export const RECIPIENT_NAME_LABEL = 'recipient-name';
+
+/** Groups whose bounds have already been patched, so this stays idempotent. */
+const boundsPatchedGroups = new WeakSet<Konva.Group>();
+
+/**
+ * Keep the recipient's name out of the field's measured bounds.
+ *
+ * The name is drawn above the field, as a child of the field's group, so it
+ * moves and scales with the field. But Konva measures a group as the union
+ * of its children, and the label sits at `y = -(fontSize + 4)` — so the
+ * group measures 18px taller than the field, starting 18px higher up.
+ *
+ * Two things read that measurement, and both were wrong because of it:
+ *
+ * - the editor saves a moved or resized field from
+ *   `fieldGroup.getClientRect()`, so dropping a field on a line stored the
+ *   *label's* top edge and the field came back 18px below where it was put.
+ *   The same miss every time, which reads as the field refusing to sit
+ *   where you place it;
+ * - `Konva.Transformer` sizes its handles from the same call, so the
+ *   handles wrapped the label too and you were dragging an edge that was
+ *   not the edge you could see.
+ *
+ * Resizing compounded it: the stored height included the label, so the
+ * field was redrawn taller than it was drawn, and grew again on the next
+ * resize.
+ *
+ * The label is hidden for the duration of the measurement and restored
+ * immediately, within one synchronous call, so nothing is ever drawn
+ * without it. `Konva.Container.getClientRect` skips children that are not
+ * visible, which is what makes this work.
+ */
+export const excludeRecipientNameFromBounds = (fieldGroup: Konva.Group): void => {
+  if (boundsPatchedGroups.has(fieldGroup)) {
+    return;
+  }
+
+  boundsPatchedGroups.add(fieldGroup);
+
+  const measure = fieldGroup.getClientRect.bind(fieldGroup);
+
+  // Looked up per call rather than captured: the label is rebuilt on every
+  // render, and the group is reused across renders.
+  fieldGroup.getClientRect = (config) => {
+    const label = fieldGroup.findOne<Konva.Text>(`.${RECIPIENT_NAME_LABEL}`);
+
+    if (!label || !label.visible()) {
+      return measure(config);
+    }
+
+    label.visible(false);
+
+    try {
+      return measure(config);
+    } finally {
+      label.visible(true);
+    }
+  };
+};
+
 export const upsertFieldGroup = (field: FieldToRender, options: RenderFieldElementOptions): Konva.Group => {
   const { pageWidth, pageHeight, pageLayer, editable, scale } = options;
 
@@ -19,6 +81,8 @@ export const upsertFieldGroup = (field: FieldToRender, options: RenderFieldEleme
       id: field.renderId,
       name: 'field-group',
     });
+
+  excludeRecipientNameFromBounds(fieldGroup);
 
   const maxXPosition = (pageWidth - fieldWidth) * scale;
   const maxYPosition = (pageHeight - fieldHeight) * scale;
@@ -85,7 +149,7 @@ export const upsertRecipientNameLabel = (
 
   const nameText = new Konva.Text({
     id: `${field.renderId}-recipient-name`,
-    name: 'recipient-name',
+    name: RECIPIENT_NAME_LABEL,
     listening: false,
   });
 
